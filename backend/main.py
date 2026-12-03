@@ -47,7 +47,7 @@ app.add_middleware(
     ],
     allow_origin_regex=r"https?://.*",
     allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -303,6 +303,30 @@ def add_to_cart(item: CartItem, authorization: Optional[str] = Header(default=No
 def remove_from_cart(item_id: str, authorization: Optional[str] = Header(default=None), token: Optional[str] = None):
     uid = _resolve_user_id(authorization, token)
     return db.remove_user_cart_item(uid, item_id)
+
+
+class CartQuantityRequest(BaseModel):
+    delta: int = 1
+
+
+@app.patch("/api/cart/quantity/{item_id}")
+def update_cart_quantity(item_id: str, req: CartQuantityRequest, authorization: Optional[str] = Header(default=None), token: Optional[str] = None):
+    uid = _resolve_user_id(authorization, token)
+    return db.update_user_cart_quantity(uid, item_id, req.delta)
+
+
+class FeedbackRequest(BaseModel):
+    context: Optional[str] = "general"
+    issue_type: Optional[str] = "wrong_price"
+    note: str
+    city: Optional[str] = ""
+    region: Optional[str] = "US"
+
+
+@app.post("/api/feedback")
+def submit_feedback(req: FeedbackRequest, authorization: Optional[str] = Header(default=None), token: Optional[str] = None):
+    uid = _resolve_user_id(authorization, token)
+    return db.save_market_feedback(uid, req.model_dump())
 
 
 @app.delete("/api/cart/clear")
@@ -1178,15 +1202,33 @@ def list_gifts(
             "deal_url": None
         })
 
-    # 2. Live Real-Time Deals Feed (RedFlagDeals CA / Slickdeals US)
+    # 2. Live Real-Time Deals Feed (RedFlagDeals CA / Slickdeals US) — filtered for real gift relevance
     if include_live:
+        non_gift_terms = (
+            "lubricant", "intimate", "industrial cleaner", "fast 505", "zep ",
+            "cinnabon", "taco bell", "mcdonald", "burger king", "flight", "airline",
+            "motor oil", "detergent", "trash bag", "toilet paper", "cat litter"
+        )
         try:
             live_items = get_or_fetch_live_deals(region)
             for d in live_items:
-                recips = d.get("gift_recipients") or ["for_her", "for_him", "family"]
+                title_lc = str(d.get("title") or "").lower()
+                if any(term in title_lc for term in non_gift_terms):
+                    continue
+                is_mens = any(k in title_lc for k in ("men's", "mens ", "for men"))
+                is_womens = any(k in title_lc for k in ("women's", "womens ", "for women"))
+                recip_lc = (recipient or "").lower()
+                if recip_lc == "for_her" and is_mens:
+                    continue
+                if recip_lc == "for_him" and is_womens:
+                    continue
+
+                recips = d.get("gift_recipients") or (
+                    ["for_him"] if is_mens else (["for_her"] if is_womens else ["for_her", "for_him", "family"])
+                )
                 occas = d.get("gift_occasions") or ["holiday", "birthday", "all"]
 
-                if recipient and recipient.lower() not in ("all", "anyone") and recipient not in recips:
+                if recipient and recip_lc not in ("all", "anyone") and recipient not in recips:
                     continue
                 if occasion and occasion.lower() not in ("all", "any") and occasion not in occas:
                     continue

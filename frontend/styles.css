@@ -14,7 +14,7 @@
   --tabbar-h: 68px; --radius: 16px;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0A0A0A; --surface: #141414; --surface-2: #1C1914; --border: #2C2619;
     --text: #FFFFFF; --muted: #A39B88;
     --brand: #141414; --brand-ink: #FFFFFF; --brand-soft: #1C1914; --link: #F59E0B;
@@ -24,6 +24,16 @@
     --warn: #EF4444; --warn-soft: #3B1212; --danger: #EF4444;
     --shadow: 0 1px 3px rgba(0,0,0,.5), 0 8px 24px rgba(0,0,0,.45);
   }
+}
+:root[data-theme="dark"] {
+  --bg: #0A0A0A; --surface: #141414; --surface-2: #1C1914; --border: #2C2619;
+  --text: #FFFFFF; --muted: #A39B88;
+  --brand: #141414; --brand-ink: #FFFFFF; --brand-soft: #1C1914; --link: #F59E0B;
+  --gold: #F59E0B; --gold-glow: #FBBF24; --gold-soft: #382405; --gold-bg: #D97706;
+  --save: #10B981; --save-ink: #000000; --save-soft: #064E3B; --save-glow: #34D399;
+  --maker: #F59E0B; --maker-soft: #382405;
+  --warn: #EF4444; --warn-soft: #3B1212; --danger: #EF4444;
+  --shadow: 0 1px 3px rgba(0,0,0,.5), 0 8px 24px rgba(0,0,0,.45);
 }
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
 html, body { height: 100%; }
@@ -102,31 +112,38 @@ button:active .ic, button:active .ic-sm, button:active .ic-lg {
 .screen { padding: 0 16px 8px; animation: fade .2s ease; }
 @keyframes fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
-/* Top bar (21st.dev inspired modern frosted glass navigation) */
+/* Top bar (clean one-handed mobile nav, never overflows 375px) */
 .topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: calc(12px + env(safe-area-inset-top)) 0 12px;
+  gap: 8px;
+  padding: calc(10px + env(safe-area-inset-top)) 0 10px;
   position: sticky;
   top: 0;
   background: var(--bg);
   z-index: 20;
+  width: 100%;
+  max-width: 100%;
 }
 .logo {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   text-decoration: none;
   color: inherit;
-  flex-shrink: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  min-height: 44px;
+  flex-shrink: 1;
+  min-width: 0;
   white-space: nowrap;
 }
 .logo-mark {
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
   background: #000000;
   border: 1px solid rgba(255,255,255,.14);
   box-shadow: 0 3px 10px rgba(0,0,0,.25);
@@ -140,7 +157,7 @@ button:active .ic, button:active .ic-sm, button:active .ic-lg {
 .logo-name {
   font-family: 'Space Grotesk', sans-serif;
   font-weight: 700;
-  font-size: 1.15rem;
+  font-size: 1.08rem;
   letter-spacing: -0.02em;
   display: inline-flex;
   align-items: baseline;
@@ -165,12 +182,66 @@ button:active .ic, button:active .ic-sm, button:active .ic-lg {
   margin-bottom: 2px;
 }
 
-/* Consolidated Nav Capsules */
+/* Consolidated Nav Capsules (>=44px touch targets, fits 375px cleanly) */
 .nav-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex-shrink: 0;
+}
+.topbar-icon-btn {
+  position: relative;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+  transition: border-color .15s ease, transform .15s ease;
+}
+.topbar-icon-btn:hover { border-color: var(--gold); }
+.topbar-icon-btn .topbar-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--gold);
+  color: #000;
+  font-size: .68rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.topbar-icon-btn .topbar-badge.badge-alert { background: #DC2626; color: #fff; }
+.user-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 10px 0 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  color: var(--text);
+  transition: all .15s ease;
+}
+.user-capsule .user-capsule-name {
+  font-size: .78rem;
+  font-weight: 700;
+  color: var(--text);
+  max-width: 68px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .rewards-chip {
   display: inline-flex;
@@ -218,19 +289,6 @@ button:active .ic, button:active .ic-sm, button:active .ic-lg {
   .rewards-chip span {
     color: #10B981;
   }
-}
-.user-capsule {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 0 8px 0 6px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: all .15s ease;
 }
 .user-capsule:hover {
   border-color: var(--brand);
@@ -2486,3 +2544,144 @@ button, input, select, .card, .tab, .interest-card, .store-chip {
 
 
 
+
+
+/* ---------- v4.1 Soft-Launch Polish: Verdict, Error Cards, Quantity Stepper, Feedback, Contrast ---------- */
+.error-card {
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 16px;
+  text-align: center;
+  margin: 14px 0;
+  box-shadow: var(--shadow);
+}
+.error-card h3 {
+  font-size: 1rem;
+  font-weight: 800;
+  margin-bottom: 6px;
+  color: var(--text);
+}
+.error-card p {
+  font-size: .86rem;
+  color: var(--muted);
+  margin-bottom: 14px;
+}
+.error-card .error-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.verdict-banner {
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin: 12px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-weight: 700;
+}
+.verdict-banner.verdict-save {
+  background: var(--save-soft);
+  border: 1.5px solid var(--save);
+  color: var(--text);
+}
+.verdict-banner.verdict-buy {
+  background: var(--gold-soft);
+  border: 1.5px solid var(--gold);
+  color: var(--text);
+}
+.verdict-banner .verdict-badge {
+  font-size: .72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.verdict-banner.verdict-save .verdict-badge { background: var(--save); color: #fff; }
+.verdict-banner.verdict-buy .verdict-badge { background: var(--gold); color: #000; }
+
+.qty-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px;
+}
+.qty-btn {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 800;
+  font-size: 1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.qty-val {
+  min-width: 24px;
+  text-align: center;
+  font-weight: 800;
+  font-size: .88rem;
+  color: var(--text);
+}
+
+.feedback-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: .8rem;
+  font-weight: 700;
+  margin-top: 10px;
+}
+.feedback-pill:hover { border-color: var(--gold); }
+
+/* Ensure Quick Barcode chips and filter pills meet 44px tap target and don't clip awkwardly */
+.quick-upc-btn, .filter-pill, .gift-chip {
+  min-height: 44px !important;
+  display: inline-flex;
+  align-items: center;
+}
+.scan-cam-btn span, .scan-cam-btn small { text-decoration: none !important; }
+.copilots-card[role="button"] { cursor: pointer; }
+.hub-stat-count { color: var(--muted) !important; font-weight: 700; }
+
+/* Theme toggle segmented control */
+.theme-toggle {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 8px;
+}
+.theme-opt {
+  min-height: 44px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: .82rem;
+  font-weight: 700;
+}
+.theme-opt[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--bg);
+  border-color: var(--text);
+}
+
+/* Modal host above bottom tabbar */
+#modalHost { position: relative; z-index: 120; }

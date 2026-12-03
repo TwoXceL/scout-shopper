@@ -1,11 +1,11 @@
-const CACHE_NAME = 'scoutshopper-cache-v4';
+const CACHE_NAME = 'scoutshopper-cache-v5';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
-  '/static/styles.css?v=3.6',
-  '/static/app.js?v=3.6',
-  '/static/icon-192.png',
-  '/static/icon-512.png'
+  '/styles.css?v=4.1',
+  '/app.js?v=4.1',
+  '/icon-192.png',
+  '/icon-512.png'
 ];
 
 self.addEventListener('install', (event) => {

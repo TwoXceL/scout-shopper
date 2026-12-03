@@ -1252,11 +1252,12 @@ def get_user_cart(user_id: str) -> Dict[str, Any]:
             items.append(d)
         subtotal = round(sum(i["price"] * i.get("quantity", 1) for i in items), 2)
         shipping = round(sum(i["shipping"] for i in items), 2)
-        tax = round(sum(i.get("tax", 0.0) for i in items), 2)
+        tax = round(sum(i.get("tax", 0.0) * i.get("quantity", 1) for i in items), 2)
         grand_total = round(subtotal + shipping + tax, 2)
+        total_qty = sum(max(1, int(i.get("quantity", 1))) for i in items)
         return {
             "items": items,
-            "item_count": len(items),
+            "item_count": total_qty,
             "subtotal": subtotal,
             "shipping": shipping,
             "tax": tax,
@@ -1297,6 +1298,60 @@ def remove_user_cart_item(user_id: str, item_id: str) -> Dict[str, Any]:
         conn.commit()
         cur = conn.execute("SELECT COUNT(*) AS c FROM cart_items WHERE user_id = ?", (user_id,))
         return {"message": "Item removed", "cart_size": cur.fetchone()["c"]}
+
+
+def update_user_cart_quantity(user_id: str, item_id: str, delta: int) -> Dict[str, Any]:
+    with get_db() as conn:
+        cur = conn.execute(
+            "SELECT quantity FROM cart_items WHERE user_id = ? AND id = ?",
+            (user_id, item_id)
+        )
+        row = cur.fetchone()
+        if not row:
+            return {"message": "Item not found", "quantity": 0}
+        new_qty = int(row["quantity"] or 1) + int(delta)
+        if new_qty <= 0:
+            conn.execute("DELETE FROM cart_items WHERE user_id = ? AND id = ?", (user_id, item_id))
+            conn.commit()
+            return {"message": "Item removed", "quantity": 0}
+        conn.execute(
+            "UPDATE cart_items SET quantity = ? WHERE user_id = ? AND id = ?",
+            (new_qty, user_id, item_id)
+        )
+        conn.commit()
+        return {"message": "Quantity updated", "quantity": new_qty}
+
+
+def save_market_feedback(user_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    with get_db() as conn:
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS market_feedback (
+            id TEXT PRIMARY KEY,
+            user_id TEXT,
+            context TEXT,
+            issue_type TEXT,
+            note TEXT,
+            city TEXT,
+            region TEXT,
+            created_at REAL
+        )
+        """)
+        fid = f"fb_{uuid.uuid4().hex[:8]}"
+        conn.execute(
+            "INSERT INTO market_feedback (id, user_id, context, issue_type, note, city, region, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                fid,
+                user_id,
+                str(data.get("context") or "general")[:64],
+                str(data.get("issue_type") or "wrong_price")[:32],
+                str(data.get("note") or "")[:1000],
+                str(data.get("city") or "")[:120],
+                str(data.get("region") or "US")[:16],
+                time.time()
+            )
+        )
+        conn.commit()
+        return {"id": fid, "status": "saved"}
 
 
 def clear_user_cart(user_id: str) -> Dict[str, Any]:

@@ -293,15 +293,179 @@ const API_BASE = (function() {
 const state = {
   region: localStorage.getItem('oc_region') || 'US',
   province: localStorage.getItem('oc_province') || 'CA',
+  localCity: localStorage.getItem('oc_local_city') || '',
+  localZip: localStorage.getItem('oc_local_zip') || '',
+  theme: localStorage.getItem('oc_theme') || 'auto',
   store: localStorage.getItem('oc_store') || 'online',
   share: localStorage.getItem('oc_share') === '1',
-  token: localStorage.getItem('scout_auth_token') || 'demo_session_token_alex',
+  token: localStorage.getItem('scout_auth_token') || '',
   pushAlertsEnabled: localStorage.getItem('oc_push_alerts') !== '0',
   interests: JSON.parse(localStorage.getItem('oc_interests') || '["Consumer Electronics", "Kitchen & Dining"]'),
   user: null,
-  regions: {}, stores: [], current: null, stack: [], screen: 'home', query: '', category: '', 
-  cartCount: 0, wishlistCount: 0, droppedCount: 0, earningsBalance: 35.00
+  regions: {}, stores: [], current: null, stack: [], screen: 'home', query: '', category: '',
+  cartCount: 0, wishlistCount: 0, droppedCount: 0, earningsBalance: 0
 };
+const plural = (n, word) => `${n} ${word}${Number(n) === 1 ? '' : 's'}`;
+function applyTheme(mode = state.theme) {
+  state.theme = mode || 'auto';
+  localStorage.setItem('oc_theme', state.theme);
+  if (state.theme === 'dark' || state.theme === 'light') {
+    document.documentElement.setAttribute('data-theme', state.theme);
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+  }
+}
+applyTheme(state.theme);
+
+function cacheSet(key, val) {
+  try { localStorage.setItem(`oc_cache_${key}`, JSON.stringify({ ts: Date.now(), data: val })); } catch (_) {}
+}
+function cacheGet(key) {
+  try {
+    const raw = localStorage.getItem(`oc_cache_${key}`);
+    return raw ? JSON.parse(raw).data : null;
+  } catch (_) { return null; }
+}
+function errorCard(title, detail, retryScreen = state.screen, showBack = false) {
+  return `<div class="error-card" role="alert">
+    <h3>${esc(title)}</h3>
+    <p>${esc(detail || 'Unable to reach Scout $hopper servers right now. Check your connection and try again.')}</p>
+    <div class="error-actions">
+      <button type="button" class="btn btn-save" data-action="retry-screen" data-screen="${esc(retryScreen)}">Retry</button>
+      ${showBack ? `<button type="button" class="btn btn-ghost" data-action="back">Go Back</button>` : ''}
+    </div>
+  </div>`;
+}
+function openFeedbackModal(contextLabel = 'General', prefillItem = '') {
+  const modalHost = $('#modalHost');
+  if (!modalHost) return;
+  modalHost.innerHTML = `
+    <div id="feedbackBackdrop" style="position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:130; display:flex; align-items:flex-end; justify-content:center; padding:12px;">
+      <div class="card" style="width:100%; max-width:410px; border-radius:20px; padding:18px; background:var(--surface); margin-bottom:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <strong style="font-size:1rem; font-family:'Space Grotesk',sans-serif;">Report Price or Local Store</strong>
+          <button type="button" id="closeFeedbackBtn" aria-label="Close feedback modal" style="background:none; border:0; min-width:44px; min-height:44px; font-weight:800; color:var(--muted);">✕</button>
+        </div>
+        <p style="font-size:.8rem; color:var(--muted); margin-bottom:12px;">Help sharpen local pricing for your market (${esc(state.localCity || state.region)}).</p>
+        <form id="feedbackForm" onsubmit="return false;" style="display:flex; flex-direction:column; gap:10px;">
+          <input type="hidden" id="fbContext" value="${esc(contextLabel)}">
+          <div>
+            <label for="fbType" style="display:block; font-size:.76rem; font-weight:700; margin-bottom:4px;">Issue Type</label>
+            <select id="fbType" style="width:100%; min-height:44px; padding:8px 12px; border-radius:10px; border:1px solid var(--border); background:var(--surface-2);">
+              <option value="wrong_price">Wrong or outdated price</option>
+              <option value="missing_store">Suggest a local store or contractor</option>
+              <option value="bug">App bug or broken link</option>
+            </select>
+          </div>
+          <div>
+            <label for="fbNote" style="display:block; font-size:.76rem; font-weight:700; margin-bottom:4px;">Details</label>
+            <textarea id="fbNote" rows="3" required placeholder="e.g. Price at local store was $349, or add Bob's Plumbing in Austin" style="width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:var(--surface-2); color:var(--text); font:inherit;">${esc(prefillItem ? `Re: ${prefillItem} — ` : '')}</textarea>
+          </div>
+          <button type="submit" class="btn btn-save btn-block" id="fbSubmitBtn" style="min-height:44px;">Submit Feedback</button>
+        </form>
+      </div>
+    </div>`;
+  $('#closeFeedbackBtn')?.addEventListener('click', () => { modalHost.innerHTML = ''; });
+  $('#feedbackBackdrop')?.addEventListener('click', (e) => { if (e.target.id === 'feedbackBackdrop') modalHost.innerHTML = ''; });
+  $('#feedbackForm')?.addEventListener('submit', async () => {
+    const btn = $('#fbSubmitBtn');
+    const note = ($('#fbNote')?.value || '').trim();
+    if (!note) return;
+    btn.disabled = true;
+    btn.textContent = 'Sending...';
+    try {
+      await api('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          context: contextLabel,
+          issue_type: $('#fbType')?.value || 'wrong_price',
+          note,
+          city: state.localCity || '',
+          region: state.region
+        })
+      });
+      modalHost.innerHTML = '';
+      toast('Thanks! Local market feedback saved.');
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = 'Submit Feedback';
+      toast(err.message || 'Could not submit feedback right now');
+    }
+  });
+}
+function showLocalOnboardingIfNeeded() {
+  if (localStorage.getItem('oc_onboarded') === '1') return;
+  const modalHost = $('#modalHost');
+  if (!modalHost || modalHost.innerHTML.trim()) return;
+  let picked = Array.isArray(state.interests) && state.interests.length ? [...state.interests] : ['Consumer Electronics', 'Kitchen & Dining'];
+  function renderOnboard() {
+    modalHost.innerHTML = `
+      <div id="onboardBackdrop" style="position:fixed; inset:0; background:rgba(0,0,0,0.62); z-index:130; display:flex; align-items:flex-end; justify-content:center; padding:12px;">
+        <div class="card" style="width:100%; max-width:410px; border-radius:20px; padding:18px; background:var(--surface); max-height:88dvh; overflow-y:auto;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong style="font-size:1.05rem; font-family:'Space Grotesk',sans-serif;">Personalize Your Local Market</strong>
+            <button type="button" id="skipOnboardBtn" style="background:none; border:0; min-height:44px; padding:0 8px; font-size:.8rem; font-weight:700; color:var(--muted);">Skip</button>
+          </div>
+          <p style="font-size:.82rem; color:var(--muted); margin-bottom:12px;">Set your city/ZIP and top interests for accurate tax, local contractor benchmarks, and deals. No account needed.</p>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px;">
+            <div>
+              <label for="obRegion" style="display:block; font-size:.74rem; font-weight:700; margin-bottom:4px;">Country</label>
+              <select id="obRegion" style="width:100%; min-height:44px; padding:8px 10px; border-radius:10px; border:1px solid var(--border); background:var(--surface-2);">
+                <option value="US" ${state.region === 'US' ? 'selected' : ''}>United States (USD)</option>
+                <option value="CA" ${state.region === 'CA' ? 'selected' : ''}>Canada (CAD)</option>
+              </select>
+            </div>
+            <div>
+              <label for="obCity" style="display:block; font-size:.74rem; font-weight:700; margin-bottom:4px;">City or ZIP / Postal</label>
+              <input id="obCity" type="text" value="${esc(state.localCity || state.localZip)}" placeholder="e.g. Austin or 78701" style="width:100%; min-height:44px; padding:8px 10px; border-radius:10px; border:1px solid var(--border); background:var(--surface-2);">
+            </div>
+          </div>
+          <div style="font-size:.74rem; font-weight:700; margin-bottom:6px;">Pick your shopping interests</div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px;">
+            ${AVAILABLE_INTERESTS.map(c => {
+              const on = picked.includes(c.id);
+              return `<button type="button" class="store-chip ob-int" data-id="${esc(c.id)}" aria-pressed="${on}" style="font-size:.76rem; padding:0 12px;">${esc(c.label)}</button>`;
+            }).join('')}
+          </div>
+          <button type="button" id="saveOnboardBtn" class="btn btn-save btn-block" style="min-height:46px; font-weight:800;">Start Scouting Locally</button>
+        </div>
+      </div>`;
+    modalHost.querySelectorAll('.ob-int').forEach(b => {
+      b.addEventListener('click', () => {
+        const id = b.dataset.id;
+        if (picked.includes(id)) {
+          if (picked.length > 1) picked = picked.filter(x => x !== id);
+        } else {
+          picked.push(id);
+        }
+        renderOnboard();
+      });
+    });
+    $('#skipOnboardBtn')?.addEventListener('click', () => {
+      localStorage.setItem('oc_onboarded', '1');
+      modalHost.innerHTML = '';
+    });
+    $('#saveOnboardBtn')?.addEventListener('click', async () => {
+      const reg = $('#obRegion')?.value || state.region;
+      const cityVal = ($('#obCity')?.value || '').trim();
+      state.region = reg;
+      localStorage.setItem('oc_region', reg);
+      if (cityVal) {
+        state.localCity = cityVal;
+        localStorage.setItem('oc_local_city', cityVal);
+      }
+      state.interests = picked;
+      localStorage.setItem('oc_interests', JSON.stringify(picked));
+      localStorage.setItem('oc_onboarded', '1');
+      applyFormat();
+      modalHost.innerHTML = '';
+      toast(cityVal ? `Market set to ${cityVal}!` : 'Local preferences saved!');
+      if (state.screen === 'home') RENDER.home();
+    });
+  }
+  renderOnboard();
+}
 let money = (n) => `$${Number(n).toFixed(2)}`;
 function applyFormat() {
   const r = state.regions[state.region];
@@ -357,7 +521,7 @@ function haptic(type = 'light') {
       else if (type === 'error') H.notification({ type: 'ERROR' });
       return;
     }
-    if ('vibrate' in navigator && typeof navigator.vibrate === 'function') {
+    if ('vibrate' in navigator && typeof navigator.vibrate === 'function' && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) {
       if (type === 'light') navigator.vibrate(15);
       else if (type === 'medium') navigator.vibrate(28);
       else if (type === 'heavy') navigator.vibrate([35, 20, 35]);
@@ -402,28 +566,21 @@ const BRAND_NAME_HTML = `<span class="logo-name" aria-label="Scout Shopper">
   <span class="logo-dot" aria-hidden="true"></span>
 </span>`;
 
-/* ---------- shared header pieces (21st.dev inspired modern mobile nav) ---------- */
+/* ---------- shared header pieces (clean 1-handed mobile nav, never overflows 375px) ---------- */
 const topbar = (customRight = '') => `<header class="topbar">
-  <div class="logo" data-action="go" data-screen="home" style="cursor: pointer;">
+  <button type="button" class="logo" data-action="go" data-screen="home" aria-label="Scout Shopper Home">
     <span class="logo-mark">${BRAND_MARK_SVG}</span>
     ${BRAND_NAME_HTML}
-  </div>
+  </button>
   <div class="nav-actions">
     ${customRight ? customRight : `
-      <button class="topbar-icon-btn cursor-pointer" data-action="go" data-screen="wishlist" data-push="1" aria-label="Watchlist (${state.droppedCount || state.wishlistCount || 0} items)" style="position:relative; background:var(--surface-2); border:1px solid var(--border); border-radius:999px; width:34px; height:34px; display:inline-flex; align-items:center; justify-content:center; color:var(--text);">
-        ${icon('tag', 'ic-sm')}
-        ${state.droppedCount > 0 ? `<span class="badge-count" style="position:absolute; top:-4px; right:-4px; background:#DC2626; color:#fff; font-size:.65rem; border-radius:999px; padding:1px 5px; font-weight:800;">${state.droppedCount}</span>` : ''}
-      </button>
-      <button class="topbar-icon-btn cursor-pointer" data-action="go" data-screen="cart" data-push="1" aria-label="Universal Cart (${state.cartCount || 0} items)" style="position:relative; background:var(--surface-2); border:1px solid var(--border); border-radius:999px; width:34px; height:34px; display:inline-flex; align-items:center; justify-content:center; color:var(--text);">
+      <button type="button" class="topbar-icon-btn cursor-pointer" data-action="go" data-screen="cart" data-push="1" data-topbar-cart="1" aria-label="Universal Cart (${plural(state.cartCount || 0, 'item')})">
         ${icon('cart', 'ic-sm')}
-        ${state.cartCount > 0 ? `<span class="badge-count" style="position:absolute; top:-4px; right:-4px; background:var(--gold); color:#000; font-size:.65rem; border-radius:999px; padding:1px 5px; font-weight:800;">${state.cartCount}</span>` : ''}
+        <span class="topbar-badge ${state.cartCount > 0 ? '' : 'hidden'}" data-cart-badge="1">${state.cartCount || 0}</span>
       </button>
-      <button class="rewards-chip" data-action="go" data-screen="referral" aria-label="Affiliate Rewards: $${Number(state.earningsBalance || 35.0).toFixed(2)}">
-        ${icon('zap', 'ic-sm')}<span>$${Number(state.earningsBalance || 35.0).toFixed(2)}</span>
-      </button>
-      <button class="user-capsule" data-action="go" data-screen="hub" aria-label="My Hub & Settings">
+      <button type="button" class="user-capsule" data-action="go" data-screen="hub" aria-label="My Hub and Settings">
         <span class="region-badge">${esc(state.region)}</span>
-        <span style="font-size: .78rem; font-weight: 700; color: #000; margin-left: 2px;">${esc((state.user && state.user.name ? state.user.name.split(' ')[0] : 'Alex'))}</span>
+        <span class="user-capsule-name">${esc(state.user && state.user.name ? state.user.name.split(' ')[0] : 'Hub')}</span>
         ${icon('user', 'ic-sm')}
       </button>
     `}
@@ -862,7 +1019,6 @@ async function toggleCamera() {
   }
 
   try {
-    toast('Accessing phone camera...');
     activeCameraStream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'environment', width: { ideal: 1280 } }
     });
@@ -903,11 +1059,10 @@ async function toggleCamera() {
       };
       video.onloadedmetadata = () => scanTick();
     } else if (window.ZXing && window.ZXing.BrowserMultiFormatReader) {
-      // Universal Cross-Platform Fallback for iOS WKWebView, Safari, and all browsers
       try {
         const codeReader = new ZXing.BrowserMultiFormatReader();
         activeZXingReader = codeReader;
-        codeReader.decodeFromVideoElement(video, (result, err) => {
+        Promise.resolve(codeReader.decodeFromVideoElement(video, (result) => {
           if (result && activeCameraStream) {
             const rawVal = result.getText ? result.getText() : result.text;
             if (rawVal) {
@@ -916,15 +1071,13 @@ async function toggleCamera() {
               onBarcodeDetected(rawVal);
             }
           }
-        });
+        })).catch(() => {});
       } catch (e) {
         console.warn('ZXing init error', e);
       }
-    } else {
-      toast('Camera active! Point at barcode to scan');
     }
   } catch (err) {
-    toast('Camera permission error or not supported on this device.');
+    toast('Camera unavailable or permission denied. Use manual barcode or product search below.');
     haptic('warning');
   }
 }
@@ -970,33 +1123,39 @@ RENDER.scan = async () => {
         <span style="font-size:.68rem; color:var(--save); font-weight:700;">Verified In-Store</span>
       </div>
       <div class="no-scrollbar" style="display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; -webkit-overflow-scrolling:touch;">
-        <button class="chip-btn cursor-pointer" data-action="open" data-upc="885609027814" style="flex-shrink:0; font-size:.74rem; padding:6px 11px; background:var(--surface-2); border:1.5px solid var(--border); border-radius:999px; font-weight:700;">
+        <button type="button" class="chip-btn quick-upc-btn cursor-pointer" data-action="open" data-upc="885609027814" style="flex-shrink:0; font-size:.76rem; padding:0 13px; background:var(--surface-2); border:1.5px solid var(--border); border-radius:999px; font-weight:700;">
           Dyson V11 Vacuum
         </button>
-        <button class="chip-btn cursor-pointer" data-action="open" data-upc="027242919419" style="flex-shrink:0; font-size:.74rem; padding:6px 11px; background:var(--surface-2); border:1.5px solid var(--border); border-radius:999px; font-weight:700;">
+        <button type="button" class="chip-btn quick-upc-btn cursor-pointer" data-action="open" data-upc="027242919419" style="flex-shrink:0; font-size:.76rem; padding:0 13px; background:var(--surface-2); border:1.5px solid var(--border); border-radius:999px; font-weight:700;">
           Sony WH-1000XM5
         </button>
-        <button class="chip-btn cursor-pointer" data-action="open" data-upc="611247385203" style="flex-shrink:0; font-size:.74rem; padding:6px 11px; background:var(--surface-2); border:1.5px solid var(--border); border-radius:999px; font-weight:700;">
+        <button type="button" class="chip-btn quick-upc-btn cursor-pointer" data-action="open" data-upc="611247385203" style="flex-shrink:0; font-size:.76rem; padding:0 13px; background:var(--surface-2); border:1.5px solid var(--border); border-radius:999px; font-weight:700;">
           Keurig K-Supreme
         </button>
-        <button class="chip-btn cursor-pointer" data-action="open" data-upc="041908001015" style="flex-shrink:0; font-size:.74rem; padding:6px 11px; background:var(--surface-2); border:1.5px solid var(--border); border-radius:999px; font-weight:700;">
+        <button type="button" class="chip-btn quick-upc-btn cursor-pointer" data-action="open" data-upc="041908001015" style="flex-shrink:0; font-size:.76rem; padding:0 13px; background:var(--surface-2); border:1.5px solid var(--border); border-radius:999px; font-weight:700;">
           Stanley Tumbler 40oz
         </button>
-        <button class="chip-btn cursor-pointer" data-action="open" data-upc="078945612301" style="flex-shrink:0; font-size:.74rem; padding:6px 11px; background:var(--surface-2); border:1.5px solid var(--border); border-radius:999px; font-weight:700;">
+        <button type="button" class="chip-btn quick-upc-btn cursor-pointer" data-action="open" data-upc="078945612301" style="flex-shrink:0; font-size:.76rem; padding:0 13px; background:var(--surface-2); border:1.5px solid var(--border); border-radius:999px; font-weight:700;">
           Anker MagGo Qi2
         </button>
       </div>
     </div>
 
-    <!-- Progressive Disclosure: Manual UPC Entry -->
+    <!-- Progressive Disclosure: Manual UPC Entry + Search by Name -->
     <div class="manual-upc-wrap">
-      <button class="manual-upc-toggle" id="toggleUpcBtn" type="button" aria-expanded="false">
-        ${icon('box', 'ic-sm')} <span>Enter barcode manually</span>
-      </button>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+        <button class="manual-upc-toggle" id="toggleUpcBtn" type="button" aria-expanded="false" style="min-height:44px;">
+          ${icon('box', 'ic-sm')} <span>Enter barcode</span>
+        </button>
+        <button class="manual-upc-toggle" type="button" data-action="go" data-screen="search" data-focus="1" style="min-height:44px;">
+          ${icon('search', 'ic-sm')} <span>Search by name</span>
+        </button>
+      </div>
       <form class="field manual-upc-form hidden" id="upcForm">
-        <input id="upc" inputmode="numeric" placeholder="Enter UPC (e.g. 885609027814)" aria-label="UPC barcode number">
+        <input id="upc" inputmode="numeric" placeholder="UPC e.g. 885609027814" aria-label="UPC barcode number">
         <button class="btn btn-save" type="submit">Look up</button>
       </form>
+      <div id="upcErr" style="display:none; color:#DC2626; font-size:.76rem; font-weight:700; margin-top:6px;"></div>
     </div>
 
     <div class="section" style="margin-top: 18px;">
@@ -1012,16 +1171,28 @@ RENDER.scan = async () => {
     toggleUpc.addEventListener('click', () => {
       const isHidden = formUpc.classList.toggle('hidden');
       toggleUpc.setAttribute('aria-expanded', !isHidden);
-      toggleUpc.querySelector('span').textContent = isHidden ? 'Enter barcode manually' : 'Hide manual entry';
+      toggleUpc.querySelector('span').textContent = isHidden ? 'Enter barcode' : 'Hide barcode';
       if (!isHidden) $('#upc')?.focus();
     });
   }
 
-  $('#upcForm').addEventListener('submit', (e) => { e.preventDefault(); const v = $('#upc').value.trim(); if (v) openProduct(v); });
+  $('#upcForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const v = $('#upc').value.trim();
+    const errEl = $('#upcErr');
+    if (!v) {
+      if (errEl) { errEl.textContent = 'Please enter a valid UPC or barcode number.'; errEl.style.display = 'block'; }
+      toast('Please enter a barcode number');
+      $('#upc')?.focus();
+      return;
+    }
+    if (errEl) errEl.style.display = 'none';
+    openProduct(v);
+  });
   try {
     const items = await api(`/api/search?${qs()}`);
     $('#demoList').innerHTML = items.map((p) => `<button class="card prod-row" data-action="open" data-upc="${esc(p.upc)}">${img(p.image_url, p.category, p.title)}<div class="prod-info"><div class="prod-title">${esc(p.title)}</div><div class="prod-meta">UPC ${esc(p.upc)} · ${esc(p.store)}</div></div>${icon('next')}</button>`).join('');
-  } catch (e) { $('#demoList').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  } catch (e) { $('#demoList').innerHTML = errorCard('Could not load in-store items', 'Check your connection and tap Retry.', 'scan'); }
 };
 
 /* ---------- PRODUCT DETAILS & WATCHDOG ---------- */
@@ -1037,6 +1208,14 @@ async function openProduct(upc) {
       await updateBadges();
     }
   } catch (e) {
+    const isNetwork = e instanceof TypeError || /failed to fetch|network/i.test(String(e.message || ''));
+    if (isNetwork) {
+      el.innerHTML = `<header class="topbar">
+        <button class="back-btn cursor-pointer" data-action="back">${icon('back')}Back</button>
+        <span class="topbar-title">Barcode Scan</span>
+      </header>` + errorCard('Connection Unavailable', `Could not look up barcode ${upc} right now. Check your signal and try again.`, 'scan', true);
+      return;
+    }
     el.innerHTML = `
       <header class="topbar">
         <button class="back-btn cursor-pointer" data-action="back">${icon('back')}Back</button>
@@ -1052,7 +1231,7 @@ async function openProduct(upc) {
           We couldn't match this exact barcode yet. Search by product name below to find instant store prices:
         </p>
         <div style="display:flex; gap:8px; margin-bottom:20px;">
-          <input type="text" id="notFoundSearchInput" class="input" placeholder="e.g. Dyson V11, DeWALT 20V..." style="flex:1;">
+          <input type="text" id="notFoundSearchInput" aria-label="Search by product name" class="input" placeholder="e.g. Dyson V11, DeWALT..." style="flex:1;">
           <button class="btn btn-gold cursor-pointer" id="btnNotFoundSearch">${icon('search')}Search</button>
         </div>
         <button class="btn btn-outline cursor-pointer" style="width:100%;" data-action="go" data-screen="home">
@@ -1099,13 +1278,20 @@ function drawProduct(d) {
   el.innerHTML = `<header class="topbar"><button class="back-btn" data-action="back">${icon('back')}Back</button><button class="chip-btn" data-action="go" data-screen="wishlist">${icon('tag', 'ic-sm')}Watchlist</button></header>
     <div class="p-hero">${img(d.image_url, d.category, d.title)}<div><div class="p-title">${esc(d.title)}</div><div class="prod-meta">Model ${esc(d.model_number)} · UPC ${esc(d.upc)}</div></div></div>
     
+    <!-- Instant In-Aisle Verdict Banner -->
+    <div class="verdict-banner ${save > 0 ? 'verdict-save' : 'verdict-buy'}" role="status">
+      <div>
+        <div style="font-size:.94rem; font-weight:800;">${save > 0 ? `Save ${money(save)} Online (All-In)` : 'Good In-Store Price — Buy Here'}</div>
+        <div style="font-size:.76rem; color:var(--muted); font-weight:600;">${save > 0 ? `${esc(o.retailer)} beats shelf price after tax & shipping` : 'Shelf price matches or beats top online offers'}</div>
+      </div>
+      <span class="verdict-badge">${save > 0 ? 'Order Online' : 'Buy Here'}</span>
+    </div>
+
     <!-- Current Shelf Price vs Online Best -->
-    <div class="compare" style="margin-top:14px">
+    <div class="compare" style="margin-top:10px">
       <div class="card cmp shelf"><small>${esc(shelfLabel)}</small><span class="big">${money(d.shelf_price)}</span></div>
       <div class="card cmp online"><small>Best online, all-in</small><span class="big">${money(o.total_cost)}</span></div>
     </div>
-    
-    ${save > 0 ? `<div class="savings-banner">${icon('zap')}Save ${money(save)} by buying from ${esc(o.retailer)}</div>` : ''}
     ${shield}
 
     <!-- Watchdog Price Drop Tracker Card -->
@@ -1137,16 +1323,35 @@ function drawProduct(d) {
       <div style="font-size:.62rem; color:var(--muted); text-align:center; margin-top:6px;">Direct partner link: Purchases support independent makers.</div></div>` : ''}
     
     <!-- All Online Offers List -->
-    <div class="section"><div class="section-head"><h2>All online offers</h2><span>lowest total first</span></div><div class="card">${d.all_offers.map((x, i) => `<div class="list-row ${i === 0 ? 'best' : ''}"><div>${esc(x.retailer)}<small>${esc(x.seller_name)}${x.shipped_and_sold_by_retailer ? '' : ' · third-party seller'}</small></div><div style="text-align:right"><b>${money(x.total_cost)}</b><small>${money(x.price)} + tax/ship</small></div></div>`).join('')}</div></div>`;
+    <div class="section"><div class="section-head"><h2>All online offers</h2><span>lowest total first</span></div><div class="card">${d.all_offers.map((x, i) => `<div class="list-row ${i === 0 ? 'best' : ''}"><div>${esc(x.retailer)}<small>${esc(x.seller_name)}${x.shipped_and_sold_by_retailer ? '' : ' · third-party seller'}</small></div><div style="text-align:right"><b>${money(x.total_cost)}</b><small>${money(x.price)} + tax/ship</small></div></div>`).join('')}</div>
+    <div style="text-align:center; margin-top:8px;">
+      <button type="button" class="feedback-pill cursor-pointer" data-action="open-feedback" data-context="product" data-item="${esc(d.title)}">
+        ${icon('info', 'ic-sm')} Report wrong price or suggest local store
+      </button>
+    </div></div>`;
 }
 
 /* ---------- WISHLIST & PRICE-DROP WATCHDOG ---------- */
 RENDER.wishlist = async () => {
   const el = $('#screen-wishlist');
-  const w = await api('/api/wishlist');
-  updateBadges();
+  el.innerHTML = topbar() + skeleton(2);
+  let w;
+  let fromCache = false;
+  try {
+    w = await api('/api/wishlist');
+    cacheSet('wishlist', w);
+    updateBadges();
+  } catch (err) {
+    w = cacheGet('wishlist');
+    fromCache = true;
+    if (!w) {
+      el.innerHTML = `<header class="topbar"><button class="back-btn" data-action="back">${icon('back')}Back</button><span class="topbar-title">Watchlist</span><div style="width:44px;"></div></header>` +
+        errorCard('Watchlist Unavailable Offline', 'Could not reach the server to load your Watchlist. Tap Retry when your signal returns.', 'wishlist', true);
+      return;
+    }
+  }
 
-  el.innerHTML = topbar() + `
+  el.innerHTML = topbar() + (fromCache ? `<div class="card" style="padding:8px 12px; margin-bottom:10px; font-size:.76rem; color:var(--gold); border-color:var(--gold);">Showing cached Watchlist (offline). <button type="button" data-action="retry-screen" data-screen="wishlist" style="background:none; border:0; text-decoration:underline; font-weight:800; color:var(--text);">Retry</button></div>` : '') + `
     <!-- Post-Purchase Receipt Watchdog Banner -->
     <div class="card cursor-pointer" data-action="go" data-screen="receipts" data-push="1" style="margin-bottom:14px; background:linear-gradient(135deg, rgba(245,158,11,0.08), rgba(5,150,105,0.06)); border:1.5px solid var(--gold); display:flex; align-items:center; justify-content:space-between; padding:12px 14px;">
       <div style="display:flex; align-items:center; gap:10px;">
@@ -1197,7 +1402,7 @@ RENDER.wishlist = async () => {
     : `<div class="empty">
         ${icon('tag', 'ic-lg')}
         <p><strong>Your Watchlist is empty</strong></p>
-        <p>Scan or browse products and tap "Track Price Drops" to enable autonomous AI price tracking.</p>
+        <p>Scan or browse products and tap "Track Price" to enable autonomous AI price tracking.</p>
         <button class="btn btn-save" style="margin-top:14px" data-action="go" data-screen="search">Find products to track</button>
        </div>`);
 };
@@ -1246,28 +1451,55 @@ async function updateBadges() {
     const [c, w, aff] = await Promise.all([
       api('/api/cart'),
       api('/api/wishlist'),
-      api('/api/affiliate/stats?user_id=usr_demo').catch(() => null)
+      state.user ? api(`/api/affiliate/stats?user_id=${encodeURIComponent(state.user.id || 'usr_demo')}`).catch(() => null) : Promise.resolve(null)
     ]);
-    state.cartCount = c.item_count;
-    state.droppedCount = w.dropped_count;
-    state.wishlistCount = w.item_count;
+    state.cartCount = c.item_count || 0;
+    state.droppedCount = w.dropped_count || 0;
+    state.wishlistCount = w.item_count || 0;
     if (aff && aff.earnings_balance !== undefined) {
-      state.earningsBalance = aff.earnings_balance;
-      document.querySelectorAll('.rewards-chip span').forEach(el => {
-        el.textContent = money(aff.earnings_balance);
-      });
+      state.earningsBalance = Number(aff.earnings_balance ?? 0);
+    } else if (!state.user) {
+      state.earningsBalance = 0;
     }
-    const cb = $('#cartBadge'); if (cb) { cb.textContent = c.item_count; cb.classList.toggle('hidden', !c.item_count); }
-    const wb = $('#wishlistBadge'); if (wb) { wb.textContent = w.dropped_count || w.item_count; wb.classList.toggle('hidden', !w.item_count); }
-    const hubB = $('#hubBadge'); if (hubB) { hubB.textContent = c.item_count + (w.dropped_count || 0); hubB.classList.toggle('hidden', !(c.item_count + (w.dropped_count || 0))); }
+    document.querySelectorAll('[data-cart-badge]').forEach((el) => {
+      el.textContent = state.cartCount;
+      el.classList.toggle('hidden', !state.cartCount);
+    });
+    document.querySelectorAll('[data-topbar-cart]').forEach((el) => {
+      el.setAttribute('aria-label', `Universal Cart (${plural(state.cartCount, 'item')})`);
+    });
+    const cb = $('#cartBadge'); if (cb) { cb.textContent = state.cartCount; cb.classList.toggle('hidden', !state.cartCount); }
+    const wb = $('#wishlistBadge'); if (wb) { wb.textContent = state.droppedCount || state.wishlistCount; wb.classList.toggle('hidden', !state.wishlistCount); }
+    const hubB = $('#hubBadge'); if (hubB) { hubB.textContent = state.cartCount + state.droppedCount; hubB.classList.toggle('hidden', !(state.cartCount + state.droppedCount)); }
   } catch (_) {}
 }
 
 /* ---------- CART ---------- */
 RENDER.cart = async () => {
-  const el = $('#screen-cart'); const c = await api('/api/cart'); updateBadges();
-  el.innerHTML = topbar() + `<h1 class="page-title">Universal Cart</h1>` + (c.items.length ? `
-    ${c.items.map((i) => `<div class="card cart-item">${img(i.image_url, 'box', i.title)}<div class="prod-info"><div class="prod-title">${esc(i.title)}</div><div class="prod-meta">${esc(i.retailer)}${i.is_shop_small ? ' · independent maker' : ''}</div><div class="price-now" style="margin-top:4px">${money(i.total)}</div></div><button class="remove" data-action="remove" data-id="${esc(i.id)}" aria-label="Remove ${esc(i.title)}">${icon('trash')}</button></div>`).join('')}
+  const el = $('#screen-cart');
+  el.innerHTML = topbar() + skeleton(2);
+  let c;
+  let fromCache = false;
+  try {
+    c = await api('/api/cart');
+    cacheSet('cart', c);
+    updateBadges();
+  } catch (err) {
+    c = cacheGet('cart');
+    fromCache = true;
+    if (!c) {
+      el.innerHTML = `<header class="topbar"><button class="back-btn" data-action="back">${icon('back')}Back</button><span class="topbar-title">Universal Cart</span><div style="width:44px;"></div></header>` +
+        errorCard('Cart Unavailable Offline', 'Could not reach the server to load your Universal Cart. Tap Retry when back online.', 'cart', true);
+      return;
+    }
+  }
+  el.innerHTML = topbar() + (fromCache ? `<div class="card" style="padding:8px 12px; margin-bottom:10px; font-size:.76rem; color:var(--gold); border-color:var(--gold);">Showing cached Cart (offline). <button type="button" data-action="retry-screen" data-screen="cart" style="background:none; border:0; text-decoration:underline; font-weight:800; color:var(--text);">Retry</button></div>` : '') +
+    `<h1 class="page-title">Universal Cart</h1>` + (c.items.length ? `
+    ${c.items.map((i) => {
+      const qty = Math.max(1, Number(i.quantity || 1));
+      const lineTotal = Number(i.total || 0) * qty;
+      return `<div class="card cart-item">${img(i.image_url, 'box', i.title)}<div class="prod-info"><div class="prod-title">${esc(i.title)}</div><div class="prod-meta">${esc(i.retailer)}${i.is_shop_small ? ' · independent maker' : ''}</div><div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:6px;"><span class="price-now">${money(lineTotal)}</span><div class="qty-stepper" role="group" aria-label="Quantity for ${esc(i.title)}"><button type="button" class="qty-btn" data-action="cart-qty" data-id="${esc(i.id)}" data-delta="-1" aria-label="Decrease quantity">−</button><span class="qty-val">${qty}</span><button type="button" class="qty-btn" data-action="cart-qty" data-id="${esc(i.id)}" data-delta="1" aria-label="Increase quantity">+</button></div></div></div><button class="remove" data-action="remove" data-id="${esc(i.id)}" aria-label="Remove ${esc(i.title)}">${icon('trash')}</button></div>`;
+    }).join('')}
     <div class="card summary"><div>Subtotal<b>${money(c.subtotal)}</b></div><div>Shipping<b>${money(c.shipping)}</b></div><div>Estimated tax<b>${money(c.tax)}</b></div><div class="tot">Total<b>${money(c.grand_total)}</b></div></div>
     <button class="btn btn-save btn-block" style="margin-top:12px" data-action="checkout">Universal Checkout${icon('external', 'ic-sm')}</button>` :
     `<div class="empty">${icon('cart', 'ic-lg')}<p><strong>Your universal cart is empty</strong></p><button class="btn btn-save" style="margin-top:14px" data-action="go" data-screen="search">Start searching</button></div>`);
@@ -1386,117 +1618,141 @@ RENDER.copilots = async () => {
 RENDER.hub = async () => {
   const el = $('#screen-hub');
   el.innerHTML = topbar() + skeleton(3);
-  try {
-    const [c, w, aff, savings] = await Promise.all([
-      api('/api/cart'),
-      api('/api/wishlist'),
-      api('/api/affiliate/stats?user_id=usr_demo').catch(() => ({ earnings_balance: 35.0, pending_balance: 15.0, referral_count: 7 })),
-      api('/api/crm/savings').catch(() => ({ total_saved: 142.50, purchases_count: 3, savings_percentage: 18.4, milestone_level: 'Silver Saver ($100+)' }))
-    ]);
+  const [c, w, aff, savings] = await Promise.all([
+    api('/api/cart').then((d) => { cacheSet('cart', d); return d; }).catch(() => cacheGet('cart') || { item_count: 0, grand_total: 0, items: [] }),
+    api('/api/wishlist').then((d) => { cacheSet('wishlist', d); return d; }).catch(() => cacheGet('wishlist') || { item_count: 0, dropped_count: 0, items: [] }),
+    state.user
+      ? api(`/api/affiliate/stats?user_id=${encodeURIComponent(state.user.id || 'usr_demo')}`).catch(() => ({ earnings_balance: Number(state.user.earnings_balance ?? 0), pending_balance: 0, referral_count: 0 }))
+      : Promise.resolve({ earnings_balance: 0, pending_balance: 0, referral_count: 0 }),
+    state.user
+      ? api('/api/crm/savings').catch(() => ({ total_saved: 0, purchases_count: 0, savings_percentage: 0, milestone_level: 'Scout Member' }))
+      : Promise.resolve({ total_saved: 0, purchases_count: 0, savings_percentage: 0, milestone_level: 'Guest Mode' })
+  ]);
 
-    el.innerHTML = topbar() + `
-      <div style="padding:12px 2px 24px;">
-        <!-- User Profile Capsule -->
-        <div class="card" style="padding:16px; border-radius:14px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; background:var(--surface);">
-          <div style="display:flex; align-items:center; gap:12px;">
-            <div style="width:48px; height:48px; border-radius:999px; background:linear-gradient(135deg, #F59E0B, #10B981); color:#000; font-weight:900; font-size:1.2rem; display:flex; align-items:center; justify-content:center; font-family:'Space Grotesk',sans-serif;">
-              ${(state.user?.name ? state.user.name[0] : 'A')}
-            </div>
-            <div>
-              <div style="font-weight:800; font-size:1.05rem; color:var(--text);">${esc(state.user?.name || 'Alex Carter')}</div>
-              <div style="font-size:.74rem; color:var(--muted);">${esc(state.user?.email || 'alex@scoutshopper.com')} · ${esc(state.region)} (${esc(state.province || 'General')})</div>
-            </div>
-          </div>
-          <button class="chip-btn cursor-pointer" data-action="go" data-screen="settings" style="font-size:.74rem; font-weight:700;">
-            ${icon('settings', 'ic-sm')} Edit
-          </button>
-        </div>
+  const walletAmt = Number(aff.earnings_balance ?? state.user?.earnings_balance ?? 0);
+  state.earningsBalance = walletAmt;
+  const savedQuotes = (() => { try { return JSON.parse(localStorage.getItem('oc_saved_quotes') || '[]'); } catch (_) { return []; } })();
 
-        <!-- Lifetime Savings Card -->
-        <div class="card" style="padding:16px; border-radius:14px; margin-bottom:14px; background:linear-gradient(135deg, #064E3B, #047857); color:#FFFFFF; border:1.5px solid #059669;">
-          <div style="display:flex; justify-content:space-between; align-items:flex-start;">
-            <div>
-              <div style="font-size:.70rem; text-transform:uppercase; letter-spacing:.05em; font-weight:800; color:#A7F3D0;">Lifetime Verified Savings</div>
-              <div style="font-size:1.85rem; font-weight:900; font-family:'Space Grotesk',sans-serif; margin-top:2px; color:#FFFFFF;">
-                $${(savings.total_saved || 142.50).toFixed(2)}
-              </div>
-            </div>
-            <span style="font-size:.70rem; font-weight:800; background:rgba(255,255,255,0.2); padding:3px 8px; border-radius:999px; color:#FFFFFF;">
-              ${esc(savings.milestone_level || 'Silver Saver')}
-            </span>
+  el.innerHTML = topbar() + `
+    <div style="padding:12px 2px 24px;">
+      <!-- User Profile Capsule -->
+      <div class="card" style="padding:16px; border-radius:14px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:10px; background:var(--surface);">
+        <div style="display:flex; align-items:center; gap:12px; min-width:0;">
+          <div style="width:48px; height:48px; border-radius:999px; background:linear-gradient(135deg, #F59E0B, #10B981); color:#000; font-weight:900; font-size:1.2rem; display:flex; align-items:center; justify-content:center; flex-shrink:0; font-family:'Space Grotesk',sans-serif;">
+            ${esc(state.user?.name ? state.user.name[0].toUpperCase() : 'G')}
           </div>
-          <div style="font-size:.76rem; color:#D1FAE5; margin-top:6px;">
-            Verified across ${savings.purchases_count || 3} purchases &amp; in-store scans (${savings.savings_percentage || 18.4}% savings rate).
+          <div style="min-width:0;">
+            <div style="font-weight:800; font-size:1.02rem; color:var(--text);">${esc(state.user?.name || 'Guest Shopper')}</div>
+            <div style="font-size:.74rem; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(state.user?.email || 'Local device session')} · ${esc(state.localCity || state.region)}</div>
           </div>
         </div>
-
-        <!-- 3-Block Fast Navigation -->
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px;">
-          <!-- Watchlist Card -->
-          <button class="card cursor-pointer" data-action="go" data-screen="wishlist" data-push="1" style="margin:0; padding:14px; text-align:left; border-radius:12px;">
-            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
-              <span style="color:var(--gold);">${icon('tag')}</span>
-              <span class="badge-count" style="background:${w.dropped_count > 0 ? '#DC2626' : 'var(--surface-2)'}; color:${w.dropped_count > 0 ? '#fff' : 'var(--text)'}; font-size:.70rem; padding:2px 7px; border-radius:999px; font-weight:800;">
-                ${w.dropped_count > 0 ? `${w.dropped_count} Drops` : `${w.item_count || 0} items`}
-              </span>
-            </div>
-            <div style="font-weight:800; font-size:.9rem; color:var(--text);">Watchlist</div>
-            <div style="font-size:.72rem; color:var(--muted); margin-top:2px;">Price-drop alerts</div>
+        ${state.user ? `
+          <button type="button" class="chip-btn cursor-pointer" data-action="go" data-screen="settings" style="min-height:44px; font-size:.76rem; font-weight:700;">
+            Edit
           </button>
-
-          <!-- Cart Card -->
-          <button class="card cursor-pointer" data-action="go" data-screen="cart" data-push="1" style="margin:0; padding:14px; text-align:left; border-radius:12px;">
-            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
-              <span style="color:var(--save);">${icon('cart')}</span>
-              <span class="badge-count" style="background:var(--surface-2); color:var(--text); font-size:.70rem; padding:2px 7px; border-radius:999px; font-weight:800;">
-                ${c.item_count || 0} items
-              </span>
-            </div>
-            <div style="font-weight:800; font-size:.9rem; color:var(--text);">Universal Cart</div>
-            <div style="font-size:.72rem; color:var(--muted); margin-top:2px;">${money(c.grand_total || 0)} total</div>
+        ` : `
+          <button type="button" class="btn btn-save cursor-pointer" data-action="go" data-screen="login" data-push="1" style="min-height:44px; padding:0 12px; font-size:.78rem; white-space:nowrap;">
+            Sign In
           </button>
-        </div>
+        `}
+      </div>
 
-        <!-- Wallet / Rewards Banner -->
-        <div class="card cursor-pointer" data-action="go" data-screen="referral" data-push="1" style="margin-bottom:14px; padding:14px; border-radius:14px; background:linear-gradient(135deg, rgba(245,158,11,0.1), rgba(16,185,129,0.08)); border:1.5px solid var(--gold); display:flex; align-items:center; justify-content:space-between;">
-          <div style="display:flex; align-items:center; gap:12px;">
-            <div style="width:40px; height:40px; border-radius:10px; background:rgba(245,158,11,0.2); color:#F59E0B; display:flex; align-items:center; justify-content:center;">
-              ${icon('zap', 'ic-sm')}
-            </div>
-            <div>
-              <div style="font-weight:800; font-size:.9rem;">Rewards Wallet: ${money(aff.earnings_balance || 35.0)}</div>
-              <div style="font-size:.72rem; color:var(--muted);">${aff.referral_count || 7} invited · ${money(aff.pending_balance || 15.0)} pending</div>
+      <!-- Lifetime Savings Card -->
+      <div class="card" style="padding:16px; border-radius:14px; margin-bottom:14px; background:linear-gradient(135deg, #064E3B, #047857); color:#FFFFFF; border:1.5px solid #059669;">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+          <div>
+            <div style="font-size:.70rem; text-transform:uppercase; letter-spacing:.05em; font-weight:800; color:#A7F3D0;">Lifetime Verified Savings</div>
+            <div style="font-size:1.85rem; font-weight:900; font-family:'Space Grotesk',sans-serif; margin-top:2px; color:#FFFFFF;">
+              ${money(Number(savings.total_saved || 0))}
             </div>
           </div>
-          <button class="btn btn-save" style="padding:6px 12px; font-size:.76rem; white-space:nowrap;">Cash Out</button>
+          <span style="font-size:.70rem; font-weight:800; background:rgba(255,255,255,0.2); padding:3px 8px; border-radius:999px; color:#FFFFFF;">
+            ${esc(savings.milestone_level || (state.user ? 'Active Saver' : 'Guest Mode'))}
+          </span>
         </div>
-
-        <!-- App Settings Link -->
-        <div class="card" style="padding:6px 0; border-radius:14px;">
-          <button class="cursor-pointer" data-action="go" data-screen="settings" style="width:100%; display:flex; align-items:center; justify-content:space-between; padding:12px 16px; background:none; border:none; color:var(--text); text-align:left;">
-            <div style="display:flex; align-items:center; gap:10px;">
-              <span style="color:var(--muted);">${icon('globe', 'ic-sm')}</span>
-              <div>
-                <div style="font-weight:700; font-size:.85rem;">Region &amp; Sales Tax</div>
-                <div style="font-size:.72rem; color:var(--muted);">${esc(state.region)} (${esc(state.province || 'General')})</div>
-              </div>
-            </div>
-            ${icon('next', 'ic-sm')}
-          </button>
-          <div style="height:1px; background:var(--border); margin:0 16px;"></div>
-          <button class="cursor-pointer" data-action="go" data-screen="settings" style="width:100%; display:flex; align-items:center; justify-content:space-between; padding:12px 16px; background:none; border:none; color:var(--text); text-align:left;">
-            <div style="display:flex; align-items:center; gap:10px;">
-              <span style="color:var(--muted);">${icon('settings', 'ic-sm')}</span>
-              <div style="font-weight:700; font-size:.85rem;">Preferences, Push Alerts &amp; API Host</div>
-            </div>
-            ${icon('next', 'ic-sm')}
-          </button>
+        <div style="font-size:.76rem; color:#D1FAE5; margin-top:6px;">
+          ${state.user
+            ? `Verified across ${plural(savings.purchases_count || 0, 'purchase')} &amp; scans (${Number(savings.savings_percentage || 0).toFixed(1)}% savings rate).`
+            : 'Sign in or scan receipts to track your lifetime verified savings across devices.'}
         </div>
       </div>
-    `;
-  } catch (err) {
-    el.innerHTML = topbar() + `<div class="empty"><p>${esc(err.message)}</p></div>`;
-  }
+
+      <!-- Fast Navigation Cards -->
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px;">
+        <button type="button" class="card cursor-pointer" data-action="go" data-screen="wishlist" data-push="1" style="margin:0; padding:14px; text-align:left; border-radius:12px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+            <span style="color:var(--gold);">${icon('tag')}</span>
+            <span class="${w.dropped_count > 0 ? 'badge-count' : 'hub-stat-count'}" style="background:${w.dropped_count > 0 ? '#DC2626' : 'var(--surface-2)'}; color:${w.dropped_count > 0 ? '#fff' : 'var(--muted)'}; font-size:.72rem; padding:3px 8px; border-radius:999px; font-weight:800;">
+              ${w.dropped_count > 0 ? plural(w.dropped_count, 'Drop') : plural(w.item_count || 0, 'item')}
+            </span>
+          </div>
+          <div style="font-weight:800; font-size:.9rem; color:var(--text);">Watchlist</div>
+          <div style="font-size:.72rem; color:var(--muted); margin-top:2px;">Price-drop alerts</div>
+        </button>
+
+        <button type="button" class="card cursor-pointer" data-action="go" data-screen="cart" data-push="1" style="margin:0; padding:14px; text-align:left; border-radius:12px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+            <span style="color:var(--save);">${icon('cart')}</span>
+            <span class="hub-stat-count" style="background:var(--surface-2); font-size:.72rem; padding:3px 8px; border-radius:999px; font-weight:800;">
+              ${plural(c.item_count || 0, 'item')}
+            </span>
+          </div>
+          <div style="font-weight:800; font-size:.9rem; color:var(--text);">Universal Cart</div>
+          <div style="font-size:.72rem; color:var(--muted); margin-top:2px;">${money(c.grand_total || 0)} total</div>
+        </button>
+      </div>
+
+      ${savedQuotes.length ? `
+        <div class="card" style="padding:14px; border-radius:14px; margin-bottom:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <strong style="font-size:.88rem;">Saved Contractor Quotes (${savedQuotes.length})</strong>
+            <button type="button" class="chip-btn" data-action="go" data-screen="services" style="min-height:36px; font-size:.74rem;">Compare</button>
+          </div>
+          ${savedQuotes.slice(0, 3).map(q => `
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-top:1px solid var(--border); font-size:.8rem;">
+              <div><strong>${esc(q.job)}</strong><div style="font-size:.72rem; color:var(--muted);">${esc(q.city)} · ${esc(q.verdict)}</div></div>
+              <strong style="color:var(--text);">${money(q.quoted)}</strong>
+            </div>`).join('')}
+        </div>
+      ` : ''}
+
+      <!-- Wallet / Rewards Banner -->
+      <div class="card cursor-pointer" role="button" tabindex="0" data-action="go" data-screen="referral" data-push="1" style="margin-bottom:14px; padding:14px; border-radius:14px; background:linear-gradient(135deg, rgba(245,158,11,0.1), rgba(16,185,129,0.08)); border:1.5px solid var(--gold); display:flex; align-items:center; justify-content:space-between; gap:10px;">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <div style="width:40px; height:40px; border-radius:10px; background:rgba(245,158,11,0.2); color:#F59E0B; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+            ${icon('zap', 'ic-sm')}
+          </div>
+          <div>
+            <div style="font-weight:800; font-size:.9rem;">Rewards Wallet: ${money(walletAmt)}</div>
+            <div style="font-size:.72rem; color:var(--muted);">${aff.referral_count || 0} invited · ${money(aff.pending_balance || 0)} pending</div>
+          </div>
+        </div>
+        <span class="btn btn-save" style="padding:8px 12px; font-size:.76rem; white-space:nowrap;">Cash Out</span>
+      </div>
+
+      <!-- App Settings Links (Always Accessible Even Offline) -->
+      <div class="card" style="padding:6px 0; border-radius:14px;">
+        <button type="button" class="cursor-pointer" data-action="go" data-screen="settings" style="width:100%; min-height:48px; display:flex; align-items:center; justify-content:space-between; padding:12px 16px; background:none; border:none; color:var(--text); text-align:left;">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <span style="color:var(--muted);">${icon('globe', 'ic-sm')}</span>
+            <div>
+              <div style="font-weight:700; font-size:.85rem;">Region, Market &amp; Sales Tax</div>
+              <div style="font-size:.72rem; color:var(--muted);">${esc(state.region)} (${esc(state.province || 'General')})${state.localCity ? ` · ${esc(state.localCity)}` : ''}</div>
+            </div>
+          </div>
+          ${icon('next', 'ic-sm')}
+        </button>
+        <div style="height:1px; background:var(--border); margin:0 16px;"></div>
+        <button type="button" class="cursor-pointer" data-action="go" data-screen="settings" style="width:100%; min-height:48px; display:flex; align-items:center; justify-content:space-between; padding:12px 16px; background:none; border:none; color:var(--text); text-align:left;">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <span style="color:var(--muted);">${icon('bell', 'ic-sm')}</span>
+            <div style="font-weight:700; font-size:.85rem;">Theme, Push Alerts &amp; Preferences</div>
+          </div>
+          ${icon('next', 'ic-sm')}
+        </button>
+      </div>
+    </div>
+  `;
 };
 
 /* ---------- PRIVACY POLICY MODALS ---------- */
@@ -1919,6 +2175,17 @@ RENDER.settings = async () => {
       ` : ''}
     </div>
 
+    <!-- Appearance (Light / Dark / Auto) Card -->
+    <div class="card set-group" style="padding:14px; margin-bottom:14px;">
+      <strong style="font-size:.9rem; display:block; margin-bottom:4px;">Appearance</strong>
+      <p style="font-size:.76rem; color:var(--muted); margin-bottom:6px;">Choose light, dark, or match your phone's system setting.</p>
+      <div class="theme-toggle" role="group" aria-label="Appearance theme">
+        <button type="button" class="theme-opt" data-theme-mode="auto" aria-pressed="${state.theme === 'auto'}">Auto</button>
+        <button type="button" class="theme-opt" data-theme-mode="light" aria-pressed="${state.theme === 'light'}">Light</button>
+        <button type="button" class="theme-opt" data-theme-mode="dark" aria-pressed="${state.theme === 'dark'}">Dark</button>
+      </div>
+    </div>
+
     <!-- Shopping Interests Preferences Card -->
     <div class="card set-group" style="padding:14px; margin-bottom:14px;">
       <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
@@ -2128,6 +2395,14 @@ RENDER.settings = async () => {
     }
   });
 
+  el.querySelectorAll('.theme-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyTheme(btn.dataset.themeMode);
+      el.querySelectorAll('.theme-opt').forEach((b) => b.setAttribute('aria-pressed', b.dataset.themeMode === state.theme ? 'true' : 'false'));
+      toast(`Theme set to ${state.theme}`);
+    });
+  });
+
   const pushSwitch = $('#pushAlertsSwitch');
   if (pushSwitch) {
     pushSwitch.addEventListener('click', async () => {
@@ -2198,12 +2473,21 @@ RENDER.settings = async () => {
   });
 };
 
+let _regionChanging = false;
 async function regionChanged() {
-  localStorage.setItem('oc_region', state.region); localStorage.setItem('oc_province', state.province);
-  state.store = 'online'; localStorage.setItem('oc_store', 'online'); state.query = ''; state.category = '';
-  applyFormat(); await api('/api/cart/clear', { method: 'DELETE' }); await loadStores(); await updateBadges();
-  document.querySelectorAll('.screen').forEach((s) => delete s.dataset.built);
-  toast('Region changed. Cart cleared (currencies differ).'); RENDER.settings();
+  if (_regionChanging) return;
+  _regionChanging = true;
+  try {
+    localStorage.setItem('oc_region', state.region); localStorage.setItem('oc_province', state.province);
+    state.store = 'online'; localStorage.setItem('oc_store', 'online'); state.query = ''; state.category = '';
+    applyFormat();
+    try { await api('/api/cart/clear', { method: 'DELETE' }); } catch (_) {}
+    await loadStores(); await updateBadges();
+    document.querySelectorAll('.screen').forEach((s) => delete s.dataset.built);
+    toast('Region changed. Cart cleared (currencies differ).'); RENDER.settings();
+  } finally {
+    setTimeout(() => { _regionChanging = false; }, 350);
+  }
 }
 
 /* ---------- LOGIN & REGISTRATION SCREEN (SQLite-backed) ---------- */
@@ -2285,8 +2569,8 @@ RENDER.login = async () => {
           </div>
 
           <div>
-            <label style="display:block; font-size:.78rem; font-weight:700; margin-bottom:4px;">Password</label>
-            <input type="password" id="authPassword" class="searchbar" style="width:100%; border:1px solid var(--border); padding:10px 14px; border-radius:8px;" placeholder="••••••••" required minlength="6">
+            <label for="authPassword" style="display:block; font-size:.78rem; font-weight:700; margin-bottom:4px;">Password</label>
+            <input type="password" id="authPassword" autocomplete="new-password" value="" class="searchbar" style="width:100%; border:1px solid var(--border); padding:10px 14px; border-radius:8px;" placeholder="Enter password (min 6 chars)" required minlength="6">
           </div>
 
           ${activeTab === 'register' ? `
@@ -2495,9 +2779,9 @@ RENDER.gifts = async () => {
     <div style="margin-bottom: 14px; display:flex; align-items:center; justify-content:space-between;">
       <div>
         <h1 class="page-title" style="margin-bottom:2px;">Gift Finder</h1>
-        <div style="font-size:.70rem; color:var(--save); font-weight:700; display:flex; align-items:center; gap:5px;">
-          <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:#10B981; box-shadow:0 0 6px #10B981;"></span>
-          <span>Live Real-Time Deals Feed Connected</span>
+        <div id="giftFeedStatus" style="font-size:.70rem; color:var(--save); font-weight:700; display:flex; align-items:center; gap:5px;">
+          <span id="giftFeedDot" style="display:inline-block; width:7px; height:7px; border-radius:50%; background:#10B981; box-shadow:0 0 6px #10B981;"></span>
+          <span id="giftFeedText">Live Real-Time Deals Feed Connected</span>
         </div>
       </div>
       <button type="button" class="chip-btn cursor-pointer" id="syncLiveDealsBtn" style="font-size:.72rem; font-weight:700; padding:4px 10px; display:inline-flex; align-items:center; gap:5px;">
@@ -2553,7 +2837,7 @@ RENDER.gifts = async () => {
       <!-- 4. Toggle: Only On Sale Deals -->
       <div style="display:flex; align-items:center; justify-content:space-between; padding-top:6px; border-top:1px solid var(--border);">
         <span style="font-size:.78rem; font-weight:700; color:var(--text);">Only On-Sale Deals</span>
-        <button class="switch" id="giftSaleSwitch" role="switch" aria-checked="${onlyOnSale}" style="flex-shrink:0;">
+        <button class="switch" id="giftSaleSwitch" role="switch" aria-label="Only On-Sale Deals" aria-checked="${onlyOnSale}" style="flex-shrink:0;">
           <span class="thumb"></span>
         </button>
       </div>
@@ -2652,7 +2936,11 @@ RENDER.gifts = async () => {
         `;
       }
     } catch (e) {
-      container.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+      const st = $('#giftFeedStatus'), dot = $('#giftFeedDot'), txt = $('#giftFeedText');
+      if (st) st.style.color = '#DC2626';
+      if (dot) { dot.style.background = '#DC2626'; dot.style.boxShadow = '0 0 6px #DC2626'; }
+      if (txt) txt.textContent = 'Deals Feed Offline';
+      container.innerHTML = errorCard('Gift Deals Unavailable', 'Could not reach the live deals feed right now.', 'gifts');
     }
   }
 
@@ -2796,12 +3084,12 @@ RENDER.services = async () => {
   </header>` + skeleton(3);
 
   try {
-    let activeMetro = 'red_deer';
+    let activeMetro = localStorage.getItem('oc_active_metro') || (state.region === 'CA' ? 'red_deer' : 'chicago');
     let activeSector = 'all';
     let scanResult = null;
     let isScanning = false;
     let lastDispatchedLead = null;
-    let locationQuery = '';
+    let locationQuery = state.localCity || '';
     let resolvedLocationNote = '';
 
     let data = await api('/api/services?metro=' + encodeURIComponent(activeMetro));
@@ -2839,7 +3127,7 @@ RENDER.services = async () => {
           <!-- Dynamic Postal Code / City Input Strip -->
           <div style="display:flex; gap:6px; align-items:center;">
             <div style="position:relative; flex:1;">
-              <input type="text" id="inputPostalCodeOrCity" placeholder="Postal Code or City (e.g. T4N 1A1, Calgary, Toronto)" value="${esc(locationQuery)}" style="width:100%; padding:6px 10px 6px 30px; font-size:.76rem; border-radius:6px; border:1px solid var(--border); background:var(--surface-2); color:var(--text); box-sizing:border-box;">
+              <input type="text" id="inputPostalCodeOrCity" aria-label="ZIP, Postal Code, or City" placeholder="${state.region === 'CA' ? 'Postal or City (e.g. T4N 1A1, Calgary)' : 'ZIP or City (e.g. 78701, Austin, Chicago)'}" value="${esc(locationQuery)}" style="width:100%; min-height:44px; padding:6px 10px 6px 30px; font-size:.78rem; border-radius:8px; border:1px solid var(--border); background:var(--surface-2); color:var(--text); box-sizing:border-box;">
               <span style="position:absolute; left:8px; top:50%; transform:translateY(-50%); color:var(--muted);">${icon('search', 'ic-sm')}</span>
             </div>
             <button type="button" class="btn btn-save cursor-pointer" id="btnLookupLocation" style="padding:6px 12px; font-size:.74rem; font-weight:700; white-space:nowrap; background:var(--save); color:#FFFFFF;">
@@ -2904,22 +3192,30 @@ RENDER.services = async () => {
                 <!-- Line Item Labor & Materials Breakdown -->
                 <div style="background:var(--surface-2); border-radius:6px; padding:8px 10px; font-size:.74rem; display:flex; flex-direction:column; gap:4px; margin-bottom:10px;">
                   <div style="display:flex; justify-content:space-between;"><span>Estimated Parts:</span><strong>${money(scanResult.line_item_breakdown.estimated_materials)}</strong></div>
-                  <div style="display:flex; justify-content:space-between;"><span>Labor Implied Rate:</span><strong style="color:${scanResult.audit.potential_savings > 0 ? '#DC2626' : 'var(--save)'};">${esc(scanResult.line_item_breakdown.implied_labor_rate)}</strong></div>
+                  <div style="display:flex; justify-content:space-between;"><span>Labor Implied Rate:</span><strong style="color:${(() => { const imp = parseFloat(String(scanResult.line_item_breakdown.implied_labor_rate || '').replace(/[^0-9.]/g, '')) || 0; const nums = String(scanResult.line_item_breakdown.regional_bench_rate || '').match(/\d+(?:\.\d+)?/g) || []; const high = nums.length ? Math.max(...nums.map(Number)) : 0; return (scanResult.audit.potential_savings > 0 || (high > 0 && imp > high)) ? '#DC2626' : 'var(--save)'; })()};">${esc(scanResult.line_item_breakdown.implied_labor_rate)}</strong></div>
                   <div style="display:flex; justify-content:space-between; border-top:1px dashed var(--border); padding-top:4px;">
                     <span>Local Independent Benchmark:</span>
                     <strong style="color:var(--save);">${esc(scanResult.line_item_breakdown.regional_bench_rate)}</strong>
                   </div>
                 </div>
 
-                <!-- Verified Local Pro CTA -->
-                <div style="border-top:1px solid var(--border); padding-top:10px;">
-                  <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:6px;">
+                <!-- Verified Local Pro CTA + Save Quote -->
+                <div style="border-top:1px solid var(--border); padding-top:10px; display:flex; flex-direction:column; gap:8px;">
+                  <div style="display:flex; justify-content:space-between; align-items:baseline;">
                     <strong style="font-size:.84rem; color:var(--text);">${esc(scanResult.recommended_pro.vendor_name)}</strong>
                     <span style="font-size:.72rem; color:var(--save); font-weight:700;">★ ${scanResult.recommended_pro.rating}</span>
                   </div>
-                  <button type="button" class="btn btn-save btn-block cursor-pointer" id="btnDispatchQuoteLead" style="width:100%; min-height:38px; font-weight:700; font-size:.84rem; white-space:nowrap; background:var(--save); color:#FFFFFF;">
+                  <button type="button" class="btn btn-save btn-block cursor-pointer" id="btnDispatchQuoteLead" style="width:100%; min-height:44px; font-weight:700; font-size:.84rem; white-space:nowrap; background:var(--save); color:#FFFFFF;">
                     Request Competing Local Bids →
                   </button>
+                  <div style="display:flex; gap:8px;">
+                    <button type="button" class="btn btn-ghost cursor-pointer" id="btnSaveQuoteToHub" style="flex:1; min-height:44px; font-size:.76rem; font-weight:700;">
+                      Save Quote to My Hub
+                    </button>
+                    <button type="button" class="btn btn-ghost cursor-pointer" data-action="open-feedback" data-context="local_services" data-item="${esc(scanResult.extracted_job.title)}" style="flex:1; min-height:44px; font-size:.76rem; font-weight:700;">
+                      Report Rate
+                    </button>
+                  </div>
                 </div>
               </div>
             ` : ''}
@@ -3030,9 +3326,26 @@ RENDER.services = async () => {
         }
       });
 
+      // Save Quote to My Hub button
+      $('#btnSaveQuoteToHub')?.addEventListener('click', () => {
+        if (!scanResult) return;
+        const list = (() => { try { return JSON.parse(localStorage.getItem('oc_saved_quotes') || '[]'); } catch (_) { return []; } })();
+        list.unshift({
+          job: scanResult.extracted_job.title,
+          contractor: scanResult.extracted_contractor,
+          quoted: scanResult.extracted_amount,
+          city: metro.city || metro.name || activeMetro,
+          verdict: scanResult.audit.potential_savings > 0 ? `Overpaying by ${money(scanResult.audit.potential_savings)}` : 'Fair Quote',
+          saved_at: new Date().toISOString()
+        });
+        localStorage.setItem('oc_saved_quotes', JSON.stringify(list.slice(0, 10)));
+        toast('Quote saved to My Hub for side-by-side comparison!');
+      });
+
       // Metro selector change listener
       $('#metroSelect')?.addEventListener('change', async (e) => {
         activeMetro = e.target.value;
+        localStorage.setItem('oc_active_metro', activeMetro);
         locationQuery = '';
         resolvedLocationNote = '';
         try {
@@ -3631,9 +3944,11 @@ RENDER.receipts = async () => {
               <div class="card receipt-card" id="receipt-${esc(r.id)}" style="padding:12px; border: 1.5px solid ${r.price_dropped ? 'var(--save)' : 'var(--border)'}; background: ${r.price_dropped ? 'linear-gradient(135deg, rgba(5,150,105,0.06), rgba(5,150,105,0.01))' : 'var(--surface)'};">
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
                   <div style="flex:1; min-width:0;">
-                    <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px;">
+                    <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px; flex-wrap:wrap;">
                       <span style="font-size:.72rem; font-weight:700; color:var(--gold);">${esc(r.store)}</span>
-                      <span style="font-size:.72rem; color:var(--muted);">· ${r.days_remaining}d window left</span>
+                      <span style="font-size:.70rem; font-weight:800; padding:2px 7px; border-radius:999px; background:${r.days_remaining > 0 ? 'var(--save-soft)' : 'var(--gold-soft)'}; color:${r.days_remaining > 0 ? 'var(--save)' : 'var(--gold)'};">
+                        ${r.days_remaining > 0 ? `${r.days_remaining}d window left` : 'Window Expired'}
+                      </span>
                     </div>
                     <strong style="font-size:.88rem; display:block; color:var(--text); line-height:1.25;">${esc(r.item_title)}</strong>
                   </div>
@@ -3654,11 +3969,15 @@ RENDER.receipts = async () => {
                 </div>
 
                 <!-- Price Drop Claim Action -->
-                ${r.price_dropped ? `
-                  <button class="btn btn-save cursor-pointer" data-action="receipt-claim" data-id="${esc(r.id)}" style="margin-top:8px; min-height:34px; font-size:.78rem; white-space:nowrap; width:100%; background:var(--save); color:#FFFFFF; font-weight:700;">
+                ${r.price_dropped ? (r.days_remaining > 0 ? `
+                  <button class="btn btn-save cursor-pointer" data-action="receipt-claim" data-id="${esc(r.id)}" style="margin-top:8px; min-height:44px; font-size:.78rem; white-space:nowrap; width:100%; background:var(--save); color:#FFFFFF; font-weight:700;">
                     ${icon('zap', 'ic-sm')} Generate Price Adjustment Claim (${money(r.refund_amount)})
                   </button>
                 ` : `
+                  <button class="btn btn-ghost cursor-pointer" data-action="receipt-claim" data-id="${esc(r.id)}" style="margin-top:8px; min-height:44px; font-size:.76rem; width:100%; border-color:var(--gold); color:var(--gold); font-weight:700;">
+                    Window Expired — Check Credit Card Protection
+                  </button>
+                `) : `
                   <button class="sim-drop-btn cursor-pointer" data-action="receipt-sim-drop" data-id="${esc(r.id)}" style="margin-top:8px; font-size:.72rem; padding:4px 8px;">
                     Simulate 20% Price Drop
                   </button>
@@ -4288,10 +4607,23 @@ document.addEventListener('click', async (e) => {
   }
   else if (a === 'cat') { state.category = t.dataset.cat; await go('search'); }
   else if (a === 'add') addToCart(t.dataset.kind);
-  else if (a === 'remove') { await api(`/api/cart/remove/${encodeURIComponent(t.dataset.id)}`, { method: 'DELETE' }); RENDER.cart(); }
+  else if (a === 'remove') { await api(`/api/cart/remove/${encodeURIComponent(t.dataset.id)}`, { method: 'DELETE' }); await updateBadges(); RENDER.cart(); }
+  else if (a === 'cart-qty') {
+    const id = t.dataset.id;
+    const delta = parseInt(t.dataset.delta || '0', 10);
+    try {
+      await api(`/api/cart/quantity/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ delta })
+      });
+      await updateBadges();
+      RENDER.cart();
+    } catch (err) { toast(err.message || 'Could not update quantity'); }
+  }
   else if (a === 'checkout') { const c = await api('/api/cart'); c.items.forEach((i) => window.open(i.affiliate_url, '_blank', 'noopener')); toast('Opening each merchant store...'); }
   else if (a === 'wishlist-add') await addToWishlist();
-  else if (a === 'wishlist-remove') { await api(`/api/wishlist/remove/${encodeURIComponent(t.dataset.id)}`, { method: 'DELETE' }); RENDER.wishlist(); }
+  else if (a === 'wishlist-remove') { await api(`/api/wishlist/remove/${encodeURIComponent(t.dataset.id)}`, { method: 'DELETE' }); await updateBadges(); RENDER.wishlist(); }
   else if (a === 'simulate-drop') {
     const res = await api(`/api/wishlist/simulate-drop/${encodeURIComponent(t.dataset.id)}`, { method: 'POST' });
     toast(res.message);
@@ -4328,11 +4660,19 @@ document.addEventListener('click', async (e) => {
   else if (a === 'open-admob-sandbox' || t.closest('.admob-banner-unit') || t.id === 'btnOpenAdmobSandbox') {
     openAdmobSandboxModal();
   }
+  else if (a === 'retry-screen') {
+    const scr = t.dataset.screen || state.screen;
+    if (RENDER[scr]) RENDER[scr]();
+  }
+  else if (a === 'open-feedback') {
+    openFeedbackModal(t.dataset.context || state.screen, t.dataset.item || '');
+  }
   else if (a === 'logout') {
     if (confirm('Are you sure you want to log out of your Scout $hopper account?')) {
       try { await api('/api/auth/logout', { method: 'POST' }); } catch (_) {}
       state.token = '';
       state.user = null;
+      state.earningsBalance = 0;
       localStorage.removeItem('scout_auth_token');
       toast('Logged out successfully.');
       await updateBadges();
@@ -4352,17 +4692,20 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.sc
     if (r.subdivisions && Object.keys(r.subdivisions).length && !r.subdivisions[state.province]) state.province = r.default_subdivision;
     if (!Object.keys(r.subdivisions || {}).length) state.province = '';
 
-    // Restore persistent SQLite session
-    try {
-      const authRes = await api('/api/auth/me');
-      if (authRes && authRes.user) {
-        state.user = authRes.user;
-        state.earningsBalance = authRes.user.earnings_balance;
-      }
-    } catch (_) {}
+    // Restore persistent SQLite session only when a real auth token exists
+    if (state.token) {
+      try {
+        const authRes = await api('/api/auth/me');
+        if (authRes && authRes.user) {
+          state.user = authRes.user;
+          state.earningsBalance = Number(authRes.user.earnings_balance ?? 0);
+        }
+      } catch (_) {}
+    }
 
     applyFormat(); await loadStores(); await updateBadges();
   } catch (e) { toast('Could not reach the server'); }
+  setTimeout(() => showLocalOnboardingIfNeeded(), 400);
   updateOnlineStatus();
   initCapacitorShell();
   go('home');
